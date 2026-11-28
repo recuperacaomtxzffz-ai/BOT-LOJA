@@ -1,8 +1,11 @@
 import os
 import asyncio
 import re
+import secrets
+import traceback
 from contextlib import asynccontextmanager
 from typing import Optional
+from urllib.parse import urlparse
 
 import asyncpg
 import discord
@@ -14,7 +17,7 @@ from pydantic import BaseModel, Field
 
 
 # ============================================================
-# CONFIGURAÇÕES
+# CONFIGURACOES
 # ============================================================
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
@@ -25,7 +28,7 @@ STORE_BANNER_URL = os.getenv("STORE_BANNER_URL")
 PIX_KEY = os.getenv("PIX_KEY")
 
 if not DISCORD_TOKEN:
-    raise RuntimeError("A variável DISCORD_TOKEN não foi configurada no Railway.")
+    raise RuntimeError("A variavel DISCORD_TOKEN nao foi configurada no Railway.")
 
 intents = discord.Intents.default()
 intents.guilds = True
@@ -34,7 +37,7 @@ intents.message_content = True
 
 
 # ============================================================
-# CATÁLOGO INICIAL (IMPORTADO PARA O BANCO NA PRIMEIRA EXECUÇÃO)
+# CATALOGO INICIAL
 # ============================================================
 
 CATALOG = {
@@ -45,12 +48,12 @@ CATALOG = {
             "curso_python": {
                 "name": "Curso Python",
                 "price": "R$ 9,99",
-                "description": "Curso de programação em Python."
+                "description": "Curso de programacao em Python."
             },
             "curso_completo": {
                 "name": "Curso completo (todas as linguagens)",
                 "price": "R$ 24,99",
-                "description": "Pacote de cursos de programação."
+                "description": "Pacote de cursos de programacao."
             },
             "curso_bot": {
                 "name": "Curso criar bot",
@@ -61,28 +64,28 @@ CATALOG = {
     },
     "bots": {
         "title": "P. Bots",
-        "description": "Bots e soluções para servidores Discord.",
+        "description": "Bots e solucoes para servidores Discord.",
         "products": {
             "bot_loja": {
                 "name": "Meu bot loja completo",
                 "price": "R$ 3,60",
-                "description": "Bot de loja com catálogo e pedidos."
+                "description": "Bot de loja com catalogo e pedidos."
             },
             "bot_personalizado": {
-                "name": "Criação de bot personalizado",
-                "price": "Sob orçamento",
+                "name": "Criacao de bot personalizado",
+                "price": "Sob orcamento",
                 "description": "Bot desenvolvido conforme sua necessidade."
             },
         },
     },
     "servicos": {
-        "title": "P. Serviços",
-        "description": "Serviços para organizar seu servidor.",
+        "title": "P. Servicos",
+        "description": "Servicos para organizar seu servidor.",
         "products": {
             "servidor_discord": {
                 "name": "Criar servidor Discord",
                 "price": "R$ 1,50",
-                "description": "Configuração inicial de servidor Discord."
+                "description": "Configuracao inicial de servidor Discord."
             },
         },
     },
@@ -92,24 +95,24 @@ CATALOG = {
         "products": {
             "basic": {
                 "name": "Basic",
-                "price": "R$ 4,99/mês",
+                "price": "R$ 4,99/mes",
                 "description": "Plano Basic."
             },
             "premium": {
                 "name": "Premium",
-                "price": "R$ 9,99/mês",
+                "price": "R$ 9,99/mes",
                 "description": "Plano Premium."
             },
             "elite": {
                 "name": "Elite",
-                "price": "R$ 19,99/mês",
+                "price": "R$ 19,99/mes",
                 "description": "Plano Elite."
             },
         },
     },
     "hospedagem": {
         "title": "P. Hospedagem",
-        "description": "Opções de hospedagem. Consulte a disponibilidade.",
+        "description": "Opcoes de hospedagem. Consulte a disponibilidade.",
         "products": {},
     },
 }
@@ -117,35 +120,33 @@ CATALOG = {
 CATEGORY_TITLES = {
     "cursos": "P. Cursos",
     "bots": "P. Bots",
-    "servicos": "P. Serviços",
+    "servicos": "P. Servicos",
     "assinaturas": "P. Assinaturas",
     "hospedagem": "P. Hospedagem",
 }
 CATEGORY_DESCRIPTIONS = {
     "cursos": "Cursos digitais para aprender e evoluir.",
-    "bots": "Bots e soluções para servidores Discord.",
-    "servicos": "Serviços para organizar seu servidor.",
+    "bots": "Bots e solucoes para servidores Discord.",
+    "servicos": "Servicos para organizar seu servidor.",
     "assinaturas": "Planos de assinatura.",
-    "hospedagem": "Opções de hospedagem. Consulte a disponibilidade.",
+    "hospedagem": "Opcoes de hospedagem. Consulte a disponibilidade.",
 }
 VALID_CATEGORIES = set(CATEGORY_TITLES)
+
+db_pool: Optional[asyncpg.Pool] = None
+welcome_settings = {}
 
 
 # ============================================================
 # BANCO DE DADOS
 # ============================================================
 
-db_pool: Optional[asyncpg.Pool] = None
-welcome_settings = {}
-
-
 async def setup_database():
     global db_pool
-    if not DATABASE_URL:
-        print("ERRO: DATABASE_URL não configurada.")
-        return
 
-    # Railway PostgreSQL URLs normalmente usam ssl; asyncpg negocia SSL quando necessário.
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL nao configurada no Railway.")
+
     db_pool = await asyncpg.create_pool(
         DATABASE_URL,
         min_size=1,
@@ -180,14 +181,10 @@ async def setup_database():
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-
-        # Campo para o link de download de cada produto (migração automática).
         await conn.execute("""
             ALTER TABLE store_products
             ADD COLUMN IF NOT EXISTS download_url TEXT
         """)
-
-        # Pedidos e controle de confirmação/entrega.
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS store_orders (
                 order_id TEXT PRIMARY KEY,
@@ -202,7 +199,6 @@ async def setup_database():
             )
         """)
 
-        # Migra o catálogo que já existia no código, sem sobrescrever produtos editados.
         for category_id, category in CATALOG.items():
             for product_id, product in category["products"].items():
                 await conn.execute("""
@@ -213,67 +209,82 @@ async def setup_database():
                 """, product_id, category_id, product["name"],
                     product["price"], product["description"])
 
-    print("Banco de dados conectado e tabela de produtos pronta.")
+    print("Banco de dados conectado e tabelas prontas.")
 
 
 async def fetch_products(category_id: Optional[str] = None, active_only: bool = True):
-    if db_pool:
-        conditions = []
-        values = []
-        if category_id:
-            values.append(category_id)
-            conditions.append(f"category = ${len(values)}")
-        if active_only:
-            conditions.append("active = TRUE")
-        where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
-        async with db_pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"""SELECT product_id, category, name, price, description, active, download_url
-                    FROM store_products {where}
-                    ORDER BY name""",
-                *values,
-            )
-        return [dict(row) for row in rows]
+    if not db_pool:
+        result = []
+        for cat_id, category in CATALOG.items():
+            if category_id and cat_id != category_id:
+                continue
+            for product_id, product in category["products"].items():
+                result.append({
+                    "product_id": product_id,
+                    "category": cat_id,
+                    **product,
+                    "active": True,
+                    "download_url": None,
+                })
+        return result
 
-    # Fallback se o banco estiver indisponível.
-    result = []
-    for category_id2, category in CATALOG.items():
-        if category_id and category_id2 != category_id:
-            continue
-        for product_id, product in category["products"].items():
-            result.append({
-                "product_id": product_id,
-                "category": category_id2,
-                **product,
-                "active": True,
-            })
-    return result
+    conditions = []
+    values = []
+    if category_id:
+        values.append(category_id)
+        conditions.append(f"category = ${len(values)}")
+    if active_only:
+        conditions.append("active = TRUE")
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            f"""SELECT product_id, category, name, price, description,
+                       active, download_url
+                FROM store_products {where}
+                ORDER BY name""",
+            *values,
+        )
+    return [dict(row) for row in rows]
 
 
 async def fetch_product(product_id: str):
     if db_pool:
         async with db_pool.acquire() as conn:
             row = await conn.fetchrow("""
-                SELECT product_id, category, name, price, description, active, download_url
+                SELECT product_id, category, name, price, description,
+                       active, download_url
                 FROM store_products
                 WHERE product_id = $1 AND active = TRUE
             """, product_id)
         return dict(row) if row else None
 
-    for item in await fetch_products():
-        if item["product_id"] == product_id:
-            return item
+    for product in await fetch_products():
+        if product["product_id"] == product_id:
+            return product
     return None
+
+
+async def fetch_product_for_delivery(product_id: str):
+    if not db_pool:
+        return None
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            SELECT product_id, category, name, price, description,
+                   active, download_url
+            FROM store_products
+            WHERE product_id = $1
+        """, product_id)
+    return dict(row) if row else None
 
 
 async def get_welcome_config(guild_id: int):
     if db_pool:
         async with db_pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT welcome_channel_id, welcome_message "
-                "FROM bot_config WHERE guild_id = $1",
-                guild_id,
-            )
+            row = await conn.fetchrow("""
+                SELECT welcome_channel_id, welcome_message
+                FROM bot_config WHERE guild_id = $1
+            """, guild_id)
         if row:
             return {
                 "channel_id": row["welcome_channel_id"],
@@ -284,11 +295,15 @@ async def get_welcome_config(guild_id: int):
 
 
 async def save_welcome_config(guild_id: int, channel_id: int, message: str):
-    welcome_settings[guild_id] = {"channel_id": channel_id, "message": message}
+    welcome_settings[guild_id] = {
+        "channel_id": channel_id,
+        "message": message,
+    }
     if db_pool:
         async with db_pool.acquire() as conn:
             await conn.execute("""
-                INSERT INTO bot_config (guild_id, welcome_channel_id, welcome_message)
+                INSERT INTO bot_config
+                    (guild_id, welcome_channel_id, welcome_message)
                 VALUES ($1, $2, $3)
                 ON CONFLICT (guild_id) DO UPDATE SET
                     welcome_channel_id = EXCLUDED.welcome_channel_id,
@@ -304,7 +319,7 @@ def store_embed():
     embed = discord.Embed(
         title="✦ MTZX STORE",
         description=(
-            "Bem-vindo à nossa loja!\n"
+            "Bem-vindo a nossa loja!\n"
             "Escolha uma categoria abaixo para conferir os produtos "
             "e iniciar seu pedido."
         ),
@@ -312,7 +327,7 @@ def store_embed():
     )
     if STORE_BANNER_URL:
         embed.set_image(url=STORE_BANNER_URL)
-    embed.set_footer(text="MTZX STORE • Qualidade e confiança")
+    embed.set_footer(text="MTZX STORE • Qualidade e confianca")
     return embed
 
 
@@ -325,12 +340,16 @@ def category_embed(category_id: str, products: list):
     if products:
         for product in products[:25]:
             description = product.get("description") or "Consulte os detalhes no atendimento."
-            value = f"**Preço:** {product['price']}\n{description}"
-            embed.add_field(name=product["name"][:256], value=value[:1024], inline=False)
+            value = f"**Preco:** {product['price']}\n{description}"
+            embed.add_field(
+                name=product["name"][:256],
+                value=value[:1024],
+                inline=False,
+            )
     else:
         embed.add_field(
             name="Em breve",
-            value="Ainda não há produtos cadastrados nesta categoria.",
+            value="Ainda nao ha produtos cadastrados nesta categoria.",
             inline=False,
         )
     if STORE_BANNER_URL:
@@ -340,12 +359,10 @@ def category_embed(category_id: str, products: list):
 
 
 # ============================================================
-# BOT DISCORD E VIEWS
+# VIEWS E BOT
 # ============================================================
 
 class ConfirmPaymentView(discord.ui.View):
-    """Botão persistente de confirmação, exclusivo do responsável da loja."""
-
     def __init__(self, order_id: str):
         super().__init__(timeout=None)
         self.order_id = order_id
@@ -362,29 +379,27 @@ class ConfirmPaymentView(discord.ui.View):
     async def confirm_callback(self, interaction: discord.Interaction):
         if not STORE_OWNER_ID or not STORE_OWNER_ID.isdigit():
             await interaction.response.send_message(
-                "O responsável da loja não está configurado corretamente no Railway.",
+                "O responsavel da loja nao esta configurado corretamente.",
                 ephemeral=True,
             )
             return
 
-        # Somente o ID definido em STORE_OWNER_ID pode confirmar.
         if interaction.user.id != int(STORE_OWNER_ID):
             await interaction.response.send_message(
-                "Você não tem autorização para confirmar este pagamento.",
+                "Voce nao tem autorizacao para confirmar este pagamento.",
                 ephemeral=True,
             )
             return
 
         if not db_pool:
             await interaction.response.send_message(
-                "Banco de dados indisponível. Tente novamente.",
+                "Banco de dados indisponivel. Tente novamente.",
                 ephemeral=True,
             )
             return
 
         await interaction.response.defer(ephemeral=True, thinking=True)
 
-        # Trava o pedido para impedir duas entregas simultâneas.
         async with db_pool.acquire() as conn:
             order = await conn.fetchrow("""
                 UPDATE store_orders
@@ -395,7 +410,7 @@ class ConfirmPaymentView(discord.ui.View):
 
         if not order:
             await interaction.followup.send(
-                "Este pedido já foi confirmado, está em processamento ou não existe.",
+                "Este pedido ja foi confirmado, esta em processamento ou nao existe.",
                 ephemeral=True,
             )
             return
@@ -408,8 +423,7 @@ class ConfirmPaymentView(discord.ui.View):
                     WHERE order_id = $1 AND status = 'processing'
                 """, self.order_id)
             await interaction.followup.send(
-                "Este produto ainda não possui um link de download cadastrado. "
-                "Cadastre o campo `download_url` na API e tente novamente.",
+                "Este produto ainda nao possui download_url cadastrado.",
                 ephemeral=True,
             )
             return
@@ -428,7 +442,7 @@ class ConfirmPaymentView(discord.ui.View):
                     WHERE order_id = $1 AND status = 'processing'
                 """, self.order_id)
             await interaction.followup.send(
-                "Não consegui localizar o canal do pedido. O pedido voltou para pendente.",
+                "Nao consegui localizar o canal. O pedido voltou para pendente.",
                 ephemeral=True,
             )
             return
@@ -443,15 +457,18 @@ class ConfirmPaymentView(discord.ui.View):
                 ),
                 allowed_mentions=discord.AllowedMentions(users=True),
             )
+
             async with db_pool.acquire() as conn:
                 await conn.execute("""
                     UPDATE store_orders
-                    SET status = 'delivered', confirmed_at = NOW(), delivered_at = NOW()
+                    SET status = 'delivered',
+                        confirmed_at = NOW(),
+                        delivered_at = NOW()
                     WHERE order_id = $1 AND status = 'processing'
                 """, self.order_id)
 
             await interaction.followup.send(
-                f"Pagamento do pedido `{self.order_id}` confirmado e link enviado.",
+                f"Pedido `{self.order_id}` confirmado e link enviado.",
                 ephemeral=True,
             )
         except Exception as error:
@@ -462,71 +479,9 @@ class ConfirmPaymentView(discord.ui.View):
                     WHERE order_id = $1 AND status = 'processing'
                 """, self.order_id)
             await interaction.followup.send(
-                "Ocorreu um erro ao enviar o produto. O pedido voltou para pendente; "
-                "verifique o canal e tente novamente.",
+                "Erro ao enviar o produto. O pedido voltou para pendente.",
                 ephemeral=True,
             )
-
-
-async def fetch_product_for_delivery(product_id: str):
-    if not db_pool:
-        return None
-    async with db_pool.acquire() as conn:
-        row = await conn.fetchrow("""
-            SELECT product_id, category, name, price, description, active, download_url
-            FROM store_products
-            WHERE product_id = $1
-        """, product_id)
-    return dict(row) if row else None
-
-
-class MTZXBot(commands.Bot):
-    async def setup_hook(self):
-        self.add_view(StoreView())
-
-        # Reativa os botões de confirmação dos pedidos pendentes após reiniciar.
-        if db_pool:
-            async with db_pool.acquire() as conn:
-                pending_orders = await conn.fetch(
-                    "SELECT order_id FROM store_orders WHERE status = 'pending'"
-                )
-            for order in pending_orders:
-                self.add_view(ConfirmPaymentView(order["order_id"]))
-
-        try:
-            synced = await self.tree.sync()
-            print(f"{len(synced)} comandos de barra sincronizados.")
-        except Exception as error:
-            print(f"Erro ao sincronizar comandos: {error}")
-
-
-bot = MTZXBot(command_prefix="!", intents=intents)
-
-
-@bot.event
-async def on_ready():
-    print(f"Bot conectado como {bot.user}.")
-
-
-@bot.event
-async def on_member_join(member: discord.Member):
-    config = await get_welcome_config(member.guild.id)
-    if not config or not config.get("channel_id"):
-        return
-
-    channel = member.guild.get_channel(int(config["channel_id"]))
-    if channel is None:
-        return
-
-    message = config.get("message") or "Bem-vindo(a), {mention}!"
-    message = message.replace("{mention}", member.mention)
-    message = message.replace("{user}", str(member))
-    message = message.replace("{server}", member.guild.name)
-
-    try:
-        await channel.send(message)
-    except discord.Forbidden:
-        print("Sem permissão para enviar mensagem no canal de boas-vindas.")
 
 
 class StoreView(discord.ui.View):
@@ -535,7 +490,7 @@ class StoreView(discord.ui.View):
         buttons = [
             ("P. Cursos", "cursos", discord.ButtonStyle.primary),
             ("P. Bots", "bots", discord.ButtonStyle.primary),
-            ("P. Serviços", "servicos", discord.ButtonStyle.primary),
+            ("P. Servicos", "servicos", discord.ButtonStyle.primary),
             ("P. Assinaturas", "assinaturas", discord.ButtonStyle.success),
             ("P. Hospedagem", "hospedagem", discord.ButtonStyle.secondary),
         ]
@@ -551,7 +506,7 @@ class StoreView(discord.ui.View):
                 products = await fetch_products(category_id=cid)
                 if not products:
                     await interaction.response.send_message(
-                        "Esta categoria ainda não possui produtos cadastrados.",
+                        "Esta categoria ainda nao possui produtos cadastrados.",
                         ephemeral=True,
                     )
                     return
@@ -584,48 +539,94 @@ class CategoryProductsView(discord.ui.View):
         return callback
 
 
+class MTZXBot(commands.Bot):
+    async def setup_hook(self):
+        self.add_view(StoreView())
+
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                orders = await conn.fetch("""
+                    SELECT order_id FROM store_orders
+                    WHERE status = 'pending'
+                """)
+            for order in orders:
+                self.add_view(ConfirmPaymentView(order["order_id"]))
+
+        synced = await self.tree.sync()
+        print(f"{len(synced)} comandos de barra sincronizados.")
+
+
+bot = MTZXBot(command_prefix="!", intents=intents)
+
+
+@bot.event
+async def on_ready():
+    print(f"Bot conectado como {bot.user}.")
+
+
+@bot.event
+async def on_member_join(member: discord.Member):
+    config = await get_welcome_config(member.guild.id)
+    if not config or not config.get("channel_id"):
+        return
+
+    channel = member.guild.get_channel(int(config["channel_id"]))
+    if channel is None:
+        return
+
+    message = config.get("message") or "Bem-vindo(a), {mention}!"
+    message = message.replace("{mention}", member.mention)
+    message = message.replace("{user}", str(member))
+    message = message.replace("{server}", member.guild.name)
+
+    try:
+        await channel.send(message)
+    except discord.Forbidden:
+        print("Sem permissao para enviar mensagem no canal de boas-vindas.")
+
+
 async def create_order(interaction: discord.Interaction, product_id: str):
     product = await fetch_product(product_id)
     guild = interaction.guild
 
     if product is None or guild is None:
         await interaction.response.send_message(
-            "Produto indisponível ou pedido fora de um servidor.",
+            "Produto indisponivel ou pedido fora de um servidor.",
             ephemeral=True,
         )
         return
 
     if not db_pool:
         await interaction.response.send_message(
-            "O banco de dados está indisponível no momento.",
+            "Banco de dados indisponivel no momento.",
             ephemeral=True,
         )
         return
 
     if not PIX_KEY:
         await interaction.response.send_message(
-            "A chave Pix ainda não foi configurada no Railway.",
+            "A chave Pix ainda nao foi configurada no Railway.",
             ephemeral=True,
         )
         return
 
     if not STORE_OWNER_ID or not STORE_OWNER_ID.isdigit():
         await interaction.response.send_message(
-            "O responsável da loja não está configurado corretamente no Railway.",
+            "O responsavel da loja nao esta configurado corretamente.",
             ephemeral=True,
         )
         return
 
-    owner = guild.get_member(int(STORE_OWNER_ID))
-    if owner is None:
-        try:
+    try:
+        owner = guild.get_member(int(STORE_OWNER_ID))
+        if owner is None:
             owner = await guild.fetch_member(int(STORE_OWNER_ID))
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            owner = None
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        owner = None
 
     if owner is None:
         await interaction.response.send_message(
-            "O responsável configurado em STORE_OWNER_ID não está neste servidor.",
+            "O responsavel configurado nao foi encontrado neste servidor.",
             ephemeral=True,
         )
         return
@@ -636,10 +637,14 @@ async def create_order(interaction: discord.Interaction, product_id: str):
     overwrites = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False),
         interaction.user: discord.PermissionOverwrite(
-            view_channel=True, send_messages=True, read_message_history=True
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
         ),
         owner: discord.PermissionOverwrite(
-            view_channel=True, send_messages=True, read_message_history=True
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
         ),
     }
     if bot_member:
@@ -650,18 +655,18 @@ async def create_order(interaction: discord.Interaction, product_id: str):
             read_message_history=True,
         )
 
-    safe_name = "".join(
-        char.lower() if char.isalnum() else "-"
-        for char in interaction.user.display_name
+    safe_name = re.sub(
+        r"[^a-z0-9-]",
+        "-",
+        interaction.user.display_name.lower()
     ).strip("-")
     safe_name = (safe_name or "cliente")[:18]
     order_id = secrets.token_hex(6)
-    channel_name = f"pedido-{safe_name}-{order_id[:4]}"
-
     channel = None
+
     try:
         channel = await guild.create_text_channel(
-            name=channel_name,
+            name=f"pedido-{safe_name}-{order_id[:4]}",
             overwrites=overwrites,
             topic=f"Pedido {order_id} | Cliente: {interaction.user} | Produto: {product['name']}",
             reason="Abertura de pedido na MTZX STORE",
@@ -682,15 +687,15 @@ async def create_order(interaction: discord.Interaction, product_id: str):
                 f"**Produto:** {product['name']}\n"
                 f"**Valor:** {product['price']}\n\n"
                 "**Como concluir a compra:**\n"
-                "1. Faça o pagamento usando a chave Pix abaixo.\n"
+                "1. Faca o pagamento usando a chave Pix abaixo.\n"
                 "2. Envie o comprovante neste canal.\n"
-                "3. Aguarde a conferência manual do responsável pela loja.\n"
-                "4. Após a confirmação, o bot enviará o link do produto aqui."
+                "3. Aguarde a conferencia manual do responsavel.\n"
+                "4. Apos a confirmacao, o bot enviara o link do produto."
             ),
             color=discord.Color.from_rgb(112, 55, 190),
         )
         embed.add_field(name="🔑 Chave Pix", value=f"`{PIX_KEY}`", inline=False)
-        embed.set_footer(text="MTZX STORE • Não envie dados bancários ou senhas no chat.")
+        embed.set_footer(text="MTZX STORE • Nunca envie senhas ou dados bancarios.")
 
         if STORE_BANNER_URL:
             embed.set_thumbnail(url=STORE_BANNER_URL)
@@ -713,19 +718,19 @@ async def create_order(interaction: discord.Interaction, product_id: str):
             except discord.HTTPException:
                 pass
         await interaction.followup.send(
-            "Não tenho permissão para criar ou configurar o canal do pedido. "
-            "Verifique as permissões do bot.",
+            "Nao tenho permissao para criar ou configurar o canal do pedido.",
             ephemeral=True,
         )
     except Exception as error:
         print(f"Erro ao criar pedido: {error}")
+        traceback.print_exc()
         if channel:
             try:
                 await channel.delete(reason="Falha ao registrar pedido")
             except discord.HTTPException:
                 pass
         await interaction.followup.send(
-            "Ocorreu um erro ao criar seu pedido. Tente novamente mais tarde.",
+            "Ocorreu um erro ao criar seu pedido. Tente novamente.",
             ephemeral=True,
         )
 
@@ -734,20 +739,20 @@ async def create_order(interaction: discord.Interaction, product_id: str):
 # COMANDOS SLASH
 # ============================================================
 
-@bot.tree.command(name="ping", description="Verifica a conexão do bot.")
+@bot.tree.command(name="ping", description="Verifica a conexao do bot.")
 async def ping(interaction: discord.Interaction):
     await interaction.response.send_message(
-        f"🏓 Pong! Latência: **{round(bot.latency * 1000)} ms**",
+        f"🏓 Pong! Latencia: **{round(bot.latency * 1000)} ms**",
         ephemeral=True,
     )
 
 
 @bot.tree.command(name="say", description="Faz o bot enviar uma mensagem.")
-@app_commands.describe(mensagem="Mensagem que o bot deverá enviar.")
+@app_commands.describe(mensagem="Mensagem que o bot devera enviar.")
 async def say(interaction: discord.Interaction, mensagem: str):
     if not interaction.user.guild_permissions.manage_messages:
         await interaction.response.send_message(
-            "Você precisa da permissão Gerenciar mensagens para usar este comando.",
+            "Voce precisa da permissao Gerenciar mensagens.",
             ephemeral=True,
         )
         return
@@ -756,14 +761,14 @@ async def say(interaction: discord.Interaction, mensagem: str):
         await interaction.channel.send(mensagem)
 
 
-@bot.tree.command(name="help", description="Mostra os comandos disponíveis.")
+@bot.tree.command(name="help", description="Mostra os comandos disponiveis.")
 async def help_command(interaction: discord.Interaction):
     embed = discord.Embed(
         title="✦ MTZX STORE • Ajuda",
-        description="Comandos disponíveis:",
+        description="Comandos disponiveis:",
         color=discord.Color.from_rgb(112, 55, 190),
     )
-    embed.add_field(name="/ping", value="Verifica a latência do bot.", inline=False)
+    embed.add_field(name="/ping", value="Verifica a latencia.", inline=False)
     embed.add_field(name="/say", value="Envia uma mensagem pelo bot.", inline=False)
     embed.add_field(name="/status", value="Mostra o estado do bot.", inline=False)
     embed.add_field(name="/produtos", value="Publica o painel da loja.", inline=False)
@@ -774,17 +779,17 @@ async def help_command(interaction: discord.Interaction):
 @bot.tree.command(name="status", description="Mostra o estado do bot.")
 async def status_command(interaction: discord.Interaction):
     await interaction.response.send_message(
-        f"🟢 Online • Latência: **{round(bot.latency * 1000)} ms**",
+        f"🟢 Online • Latencia: **{round(bot.latency * 1000)} ms**",
         ephemeral=True,
     )
 
 
-@bot.tree.command(name="produtos", description="Publica o painel de produtos da loja.")
+@bot.tree.command(name="produtos", description="Publica o painel de produtos.")
 @app_commands.guild_only()
 async def produtos(interaction: discord.Interaction):
     if not interaction.user.guild_permissions.manage_guild:
         await interaction.response.send_message(
-            "Você precisa da permissão Gerenciar servidor para publicar a loja.",
+            "Voce precisa da permissao Gerenciar servidor.",
             ephemeral=True,
         )
         return
@@ -795,11 +800,11 @@ async def produtos(interaction: discord.Interaction):
         try:
             channel = await guild.create_text_channel(
                 "🛍️・loja",
-                reason="Criação do canal da loja MTZX STORE",
+                reason="Criacao do canal da loja MTZX STORE",
             )
         except discord.Forbidden:
             await interaction.response.send_message(
-                "Não tenho permissão para criar o canal da loja.",
+                "Nao tenho permissao para criar o canal da loja.",
                 ephemeral=True,
             )
             return
@@ -812,7 +817,7 @@ async def produtos(interaction: discord.Interaction):
         )
     except discord.Forbidden:
         await interaction.response.send_message(
-            "Não tenho permissão para enviar mensagens nesse canal.",
+            "Nao tenho permissao para enviar mensagens nesse canal.",
             ephemeral=True,
         )
 
@@ -828,7 +833,11 @@ class WelcomeConfig(BaseModel):
 
 
 class ProductInput(BaseModel):
-    product_id: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    product_id: str = Field(
+        min_length=2,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9_-]+$",
+    )
     category: str
     name: str = Field(min_length=1, max_length=100)
     price: str = Field(min_length=1, max_length=40)
@@ -840,12 +849,11 @@ class ProductInput(BaseModel):
 def validate_download_url(value: Optional[str]):
     if value is None or value == "":
         return None
-    from urllib.parse import urlparse
     parsed = urlparse(value)
     if parsed.scheme != "https" or not parsed.netloc:
         raise HTTPException(
             status_code=400,
-            detail="download_url precisa ser um link HTTPS válido.",
+            detail="download_url precisa ser um link HTTPS valido.",
         )
     return value
 
@@ -854,38 +862,91 @@ def check_api_key(key: Optional[str]):
     if not API_KEY:
         raise HTTPException(
             status_code=503,
-            detail="BOTCONTROL_API_KEY não está configurada.",
+            detail="BOTCONTROL_API_KEY nao esta configurada.",
         )
     if key != API_KEY:
-        raise HTTPException(status_code=401, detail="API key inválida.")
+        raise HTTPException(status_code=401, detail="API key invalida.")
 
 
 def require_database():
     if not db_pool:
-        raise HTTPException(status_code=503, detail="Banco de dados indisponível.")
+        raise HTTPException(status_code=503, detail="Banco de dados indisponivel.")
 
+
+# ============================================================
+# INICIALIZACAO E LOGS DO BOT
+# ============================================================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await setup_database()
-    bot_task = asyncio.create_task(bot.start(DISCORD_TOKEN))
+    print("========================================")
+    print("INICIANDO MTZX STORE")
+    print("========================================")
+
+    try:
+        await setup_database()
+        print("Banco de dados iniciado com sucesso.")
+    except Exception:
+        print("ERRO AO INICIAR O BANCO DE DADOS:")
+        traceback.print_exc()
+        raise
+
+    print("Iniciando conexao com Discord...")
+
+    bot_task = asyncio.create_task(
+        bot.start(DISCORD_TOKEN),
+        name="discord_bot",
+    )
     app.state.bot_task = bot_task
+
+    def bot_finished(task):
+        if task.cancelled():
+            print("A tarefa do bot foi cancelada.")
+            return
+
+        error = task.exception()
+        if error:
+            print("ERRO FATAL NA CONEXAO DO BOT:")
+            traceback.print_exception(
+                type(error),
+                error,
+                error.__traceback__,
+            )
+        else:
+            print("A conexao do bot foi encerrada.")
+
+    bot_task.add_done_callback(bot_finished)
+
     try:
         yield
     finally:
+        print("Encerrando MTZX STORE...")
+
         if not bot.is_closed():
             await bot.close()
+
         if not bot_task.done():
             bot_task.cancel()
-            try:
-                await bot_task
-            except asyncio.CancelledError:
-                pass
+
+        try:
+            await bot_task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            traceback.print_exc()
+
         if db_pool:
             await db_pool.close()
 
+        print("MTZX STORE encerrada.")
 
-app = FastAPI(title="MTZX STORE Bot API", version="2.0.0")
+
+app = FastAPI(
+    title="MTZX STORE Bot API",
+    version="2.1.0",
+    lifespan=lifespan,
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -911,6 +972,11 @@ async def api_status():
         "bot_ready": bot.is_ready(),
         "latency_ms": round(bot.latency * 1000) if bot.is_ready() else None,
         "database_ready": db_pool is not None,
+        "bot_task_done": (
+            app.state.bot_task.done()
+            if hasattr(app.state, "bot_task")
+            else None
+        ),
     }
 
 
@@ -931,9 +997,19 @@ async def put_welcome(
 ):
     check_api_key(x_api_key)
     if not bot.get_guild(config.guild_id):
-        raise HTTPException(status_code=404, detail="Servidor não encontrado pelo bot.")
-    await save_welcome_config(config.guild_id, config.channel_id, config.message)
-    return {"success": True, "message": "Configuração de boas-vindas salva."}
+        raise HTTPException(
+            status_code=404,
+            detail="Servidor nao encontrado pelo bot.",
+        )
+    await save_welcome_config(
+        config.guild_id,
+        config.channel_id,
+        config.message,
+    )
+    return {
+        "success": True,
+        "message": "Configuracao de boas-vindas salva.",
+    }
 
 
 @app.get("/products")
@@ -955,8 +1031,9 @@ async def create_product(
     require_database()
 
     if product.category not in VALID_CATEGORIES:
-        raise HTTPException(status_code=400, detail="Categoria inválida.")
-    validate_download_url(product.download_url)
+        raise HTTPException(status_code=400, detail="Categoria invalida.")
+
+    download_url = validate_download_url(product.download_url)
 
     async with db_pool.acquire() as conn:
         try:
@@ -964,12 +1041,26 @@ async def create_product(
                 INSERT INTO store_products
                     (product_id, category, name, price, description, active, download_url)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
-            """, product.product_id, product.category, product.name,
-                product.price, product.description, product.active, product.download_url)
+            """,
+                product.product_id,
+                product.category,
+                product.name,
+                product.price,
+                product.description,
+                product.active,
+                download_url,
+            )
         except asyncpg.UniqueViolationError:
-            raise HTTPException(status_code=409, detail="Já existe um produto com esse ID.")
+            raise HTTPException(
+                status_code=409,
+                detail="Ja existe um produto com esse ID.",
+            )
 
-    return {"success": True, "message": "Produto cadastrado.", "product_id": product.product_id}
+    return {
+        "success": True,
+        "message": "Produto cadastrado.",
+        "product_id": product.product_id,
+    }
 
 
 @app.put("/products/{product_id}")
@@ -982,21 +1073,34 @@ async def update_product(
     require_database()
 
     if product.category not in VALID_CATEGORIES:
-        raise HTTPException(status_code=400, detail="Categoria inválida.")
-    validate_download_url(product.download_url)
+        raise HTTPException(status_code=400, detail="Categoria invalida.")
+
+    download_url = validate_download_url(product.download_url)
 
     async with db_pool.acquire() as conn:
         result = await conn.execute("""
             UPDATE store_products
-            SET category = $2, name = $3, price = $4,
-                description = $5, active = $6, download_url = $7,
+            SET category = $2,
+                name = $3,
+                price = $4,
+                description = $5,
+                active = $6,
+                download_url = $7,
                 updated_at = NOW()
             WHERE product_id = $1
-        """, product_id, product.category, product.name, product.price,
-            product.description, product.active, product.download_url)
+        """,
+            product_id,
+            product.category,
+            product.name,
+            product.price,
+            product.description,
+            product.active,
+            download_url,
+        )
 
     if result == "UPDATE 0":
-        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+        raise HTTPException(status_code=404, detail="Produto nao encontrado.")
+
     return {"success": True, "message": "Produto atualizado."}
 
 
@@ -1015,5 +1119,6 @@ async def delete_product(
         )
 
     if result == "DELETE 0":
-        raise HTTPException(status_code=404, detail="Produto não encontrado.")
-    return {"success": True, "message": "Produto excluído."}
+        raise HTTPException(status_code=404, detail="Produto nao encontrado.")
+
+    return {"success": True, "message": "Produto excluido."}
