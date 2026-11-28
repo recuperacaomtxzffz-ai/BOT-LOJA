@@ -761,4 +761,24 @@ async def status_command(interaction: discord.Interaction):
 # =====================================================
 
 @bot.tree.command(
-    name="help"
+    name="help",
+    description="Mostra os comandos disponíveis"
+)
+async def help_command(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="✦ MTZX STORE | AJUDA",
+        description=(
+            "`/ping` — Verifica a latência do bot.\n"
+            "`/say` — Envia uma mensagem personalizada.\n"
+            "`/status` — Mostra o status do sistema.\n"
+            "`/help` — Mostra esta lista.\n"
+            "`/produtos` — Abre o painel da loja."
+        ),
+        color=discord.Color.purple()
+    )
+
+    embed.set_footer(text="© MTZX STORE")
+    await interaction.response.send_message(
+        embed=embed,
+        ephemeral=True
+    )
