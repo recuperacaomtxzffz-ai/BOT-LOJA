@@ -1,6 +1,5 @@
-
 discord.py
 fastapi
 uvicorn[standard]
 asyncpg
-psutil
+pydantic
