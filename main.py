@@ -14,9 +14,9 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 
-# ==================================================
+# =====================================================
 # CONFIGURAÇÕES
-# ==================================================
+# =====================================================
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 API_KEY = os.getenv("BOTCONTROL_API_KEY")
@@ -25,7 +25,6 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 STORE_OWNER_ID = os.getenv("STORE_OWNER_ID")
 STORE_BANNER_URL = os.getenv("STORE_BANNER_URL", "")
 
-STORE_NAME = "✦ MTZX STORE"
 STORE_CHANNEL_NAME = "🛍️・loja"
 STORE_COLOR = discord.Color.from_rgb(105, 45, 180)
 
@@ -39,9 +38,9 @@ if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL não configurado")
 
 
-# ==================================================
-# CONFIGURAÇÃO DE BOAS-VINDAS
-# ==================================================
+# =====================================================
+# CONFIGURAÇÕES DE BOAS-VINDAS
+# =====================================================
 
 config = {
     "welcome_enabled": False,
@@ -53,9 +52,9 @@ db_pool = None
 commands_synced = False
 
 
-# ==================================================
-# CATÁLOGO DA LOJA
-# ==================================================
+# =====================================================
+# CATÁLOGO DA MTZX STORE
+# =====================================================
 
 CATEGORIES = {
     "cursos": {
@@ -132,9 +131,9 @@ CATEGORIES = {
 }
 
 
-# ==================================================
+# =====================================================
 # MEMÓRIA RAM
-# ==================================================
+# =====================================================
 
 def get_memory():
     memory = psutil.virtual_memory()
@@ -157,9 +156,9 @@ def memory_bar(percent):
     return "▰" * filled + "▱" * (10 - filled)
 
 
-# ==================================================
+# =====================================================
 # BANCO DE DADOS
-# ==================================================
+# =====================================================
 
 async def setup_database():
     global db_pool
@@ -208,9 +207,9 @@ async def setup_database():
     print("PostgreSQL conectado com sucesso!")
 
 
-# ==================================================
+# =====================================================
 # BOT DISCORD
-# ==================================================
+# =====================================================
 
 intents = discord.Intents.default()
 intents.members = True
@@ -221,9 +220,9 @@ bot = commands.Bot(
 )
 
 
-# ==================================================
+# =====================================================
 # EMBED PRINCIPAL DA LOJA
-# ==================================================
+# =====================================================
 
 def create_store_embed():
 
@@ -237,7 +236,7 @@ def create_store_embed():
             "✦ Atendimento organizado\n"
             "✦ Experiência premium\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
-            "**Selecione uma categoria abaixo para explorar nossos produtos.**"
+            "**Selecione uma categoria abaixo:**"
         ),
         color=STORE_COLOR
     )
@@ -259,9 +258,9 @@ def create_store_embed():
     return embed
 
 
-# ==================================================
+# =====================================================
 # EMBED DE CATEGORIA
-# ==================================================
+# =====================================================
 
 def create_category_embed(category_key):
 
@@ -302,13 +301,37 @@ def create_category_embed(category_key):
     return embed
 
 
-# ==================================================
+# =====================================================
+# VISUALIZAÇÃO DOS PRODUTOS
+# =====================================================
+
+class ProductView(discord.ui.View):
+
+    def __init__(self, category_key):
+
+        super().__init__(timeout=None)
+
+        products = CATEGORIES[category_key]["products"]
+
+        for index, product in enumerate(products):
+
+            self.add_item(
+                ProductButton(
+                    category_key,
+                    index,
+                    product
+                )
+            )
+
+
+# =====================================================
 # BOTÃO DE CATEGORIA
-# ==================================================
+# =====================================================
 
 class CategoryButton(discord.ui.Button):
 
     def __init__(self, category_key):
+
         category = CATEGORIES[category_key]
 
         super().__init__(
@@ -322,8 +345,6 @@ class CategoryButton(discord.ui.Button):
 
     async def callback(self, interaction: discord.Interaction):
 
-        category = CATEGORIES[self.category_key]
-
         await interaction.response.send_message(
             embed=create_category_embed(self.category_key),
             view=ProductView(self.category_key),
@@ -334,15 +355,16 @@ class CategoryButton(discord.ui.Button):
 class CategoryView(discord.ui.View):
 
     def __init__(self):
+
         super().__init__(timeout=None)
 
         for category_key in CATEGORIES:
             self.add_item(CategoryButton(category_key))
 
 
-# ==================================================
+# =====================================================
 # BOTÃO DE COMPRA
-# ==================================================
+# =====================================================
 
 class ProductButton(discord.ui.Button):
 
@@ -370,7 +392,9 @@ class ProductButton(discord.ui.Button):
             )
             return
 
-        product = CATEGORIES[self.category_key]["products"][self.product_index]
+        product = CATEGORIES[self.category_key]["products"][
+            self.product_index
+        ]
 
         await interaction.response.defer(ephemeral=True)
 
@@ -416,6 +440,7 @@ class ProductButton(discord.ui.Button):
         }
 
         if STORE_OWNER_ID:
+
             try:
                 owner = guild.get_member(int(STORE_OWNER_ID))
 
@@ -425,6 +450,7 @@ class ProductButton(discord.ui.Button):
                         send_messages=True,
                         read_message_history=True
                     )
+
             except ValueError:
                 print("STORE_OWNER_ID inválido")
 
@@ -433,17 +459,14 @@ class ProductButton(discord.ui.Button):
             order_channel = await guild.create_text_channel(
                 name=channel_name,
                 overwrites=overwrites,
-                topic=(
-                    f"Pedido de {user} | "
-                    f"Produto: {product['name']}"
-                )
+                topic=f"Pedido de {user} | {product['name']}"
             )
 
             embed = discord.Embed(
                 title="🛒 Pedido iniciado",
                 description=(
                     f"Olá, {user.mention}!\n\n"
-                    "**Detalhes do pedido**\n\n"
+                    "**DETALHES DO PEDIDO**\n\n"
                     f"**Produto:** {product['name']}\n"
                     f"**Valor:** {product['price']}\n\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
@@ -475,7 +498,7 @@ class ProductButton(discord.ui.Button):
 
             await interaction.followup.send(
                 "Não tenho permissão para criar canais. "
-                "Verifique minhas permissões no servidor.",
+                "Verifique as permissões do bot.",
                 ephemeral=True
             )
 
@@ -489,36 +512,23 @@ class ProductButton(discord.ui.Button):
             )
 
 
-class ProductView(discord.ui.View):
-
-    def __init__(self, category_key):
-
-        super().__init__(timeout=None)
-
-        products = CATEGORIES[category_key]["products"]
-
-        for index, product in enumerate(products):
-            self.add_item(
-                ProductButton(category_key, index, product)
-            )
-
-
-# ==================================================
-# REGISTRAR BOTÕES PERSISTENTES
-# ==================================================
+# =====================================================
+# REGISTRO DOS BOTÕES PERSISTENTES
+# =====================================================
 
 def register_store_views():
 
     bot.add_view(CategoryView())
 
-    for category_key in CATEGORIES:
-        if CATEGORIES[category_key]["products"]:
+    for category_key, category in CATEGORIES.items():
+
+        if category["products"]:
             bot.add_view(ProductView(category_key))
 
 
-# ==================================================
+# =====================================================
 # COMANDO /PRODUTOS
-# ==================================================
+# =====================================================
 
 @bot.tree.command(
     name="produtos",
@@ -529,7 +539,7 @@ async def produtos(interaction: discord.Interaction):
 
     if interaction.guild is None:
         await interaction.response.send_message(
-            "Este comando só pode ser utilizado em um servidor.",
+            "Este comando só pode ser usado em um servidor.",
             ephemeral=True
         )
         return
@@ -540,14 +550,10 @@ async def produtos(interaction: discord.Interaction):
 
     try:
 
-        # Procurar canal existente
-
         store_channel = discord.utils.get(
             guild.text_channels,
             name=STORE_CHANNEL_NAME
         )
-
-        # Criar canal caso não exista
 
         if store_channel is None:
 
@@ -555,8 +561,6 @@ async def produtos(interaction: discord.Interaction):
                 name=STORE_CHANNEL_NAME,
                 topic="Vitrine oficial da MTZX STORE"
             )
-
-        # Consultar painel salvo
 
         async with db_pool.acquire() as connection:
 
@@ -568,14 +572,15 @@ async def produtos(interaction: discord.Interaction):
 
         panel_message = None
 
-        # Tentar atualizar painel existente
-
-        if saved_panel and saved_panel["channel_id"] == str(store_channel.id):
+        if saved_panel and saved_panel["channel_id"] == str(
+            store_channel.id
+        ):
 
             try:
                 panel_message = await store_channel.fetch_message(
                     int(saved_panel["message_id"])
                 )
+
             except discord.NotFound:
                 panel_message = None
 
@@ -592,8 +597,6 @@ async def produtos(interaction: discord.Interaction):
                 embed=create_store_embed(),
                 view=CategoryView()
             )
-
-        # Salvar painel no PostgreSQL
 
         async with db_pool.acquire() as connection:
 
@@ -615,14 +618,14 @@ async def produtos(interaction: discord.Interaction):
             )
 
         await interaction.followup.send(
-            f"✦ Vitrine publicada com sucesso em {store_channel.mention}!",
+            f"✦ Vitrine publicada em {store_channel.mention}!",
             ephemeral=True
         )
 
     except discord.Forbidden:
 
         await interaction.followup.send(
-            "Não tenho permissão para criar canais ou enviar mensagens.",
+            "O bot não possui permissão para criar canais ou enviar mensagens.",
             ephemeral=True
         )
 
@@ -631,14 +634,15 @@ async def produtos(interaction: discord.Interaction):
         print(f"Erro na vitrine: {error}")
 
         await interaction.followup.send(
-            "Ocorreu um erro ao publicar a vitrine.",
+            "Ocorreu um erro ao publicar a vitrine. "
+            "Consulte os logs do Railway.",
             ephemeral=True
         )
 
 
-# ==================================================
+# =====================================================
 # BOAS-VINDAS
-# ==================================================
+# =====================================================
 
 @bot.event
 async def on_member_join(member: discord.Member):
@@ -675,9 +679,9 @@ async def on_member_join(member: discord.Member):
         print("Sem permissão para enviar boas-vindas")
 
 
-# ==================================================
-# COMANDO PING
-# ==================================================
+# =====================================================
+# COMANDO /PING
+# =====================================================
 
 @bot.tree.command(
     name="ping",
@@ -692,9 +696,9 @@ async def ping(interaction: discord.Interaction):
     )
 
 
-# ==================================================
-# COMANDO SAY
-# ==================================================
+# =====================================================
+# COMANDO /SAY
+# =====================================================
 
 @bot.tree.command(
     name="say",
@@ -717,9 +721,9 @@ async def say(
     )
 
 
-# ==================================================
-# COMANDO STATUS
-# ==================================================
+# =====================================================
+# COMANDO /STATUS
+# =====================================================
 
 @bot.tree.command(
     name="status",
@@ -752,10 +756,9 @@ async def status_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
 
 
-# ==================================================
-# COMANDO HELP
-# ==================================================
+# =====================================================
+# COMANDO /HELP
+# =====================================================
 
 @bot.tree.command(
-    name="help",
-    description="Mostra os comandos di
+    name="help"
