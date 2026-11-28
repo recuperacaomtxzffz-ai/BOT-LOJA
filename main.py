@@ -14,13 +14,20 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 
-# =========================
+# ==================================================
 # CONFIGURAÇÕES
-# =========================
+# ==================================================
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 API_KEY = os.getenv("BOTCONTROL_API_KEY")
 DATABASE_URL = os.getenv("DATABASE_URL")
+
+STORE_OWNER_ID = os.getenv("STORE_OWNER_ID")
+STORE_BANNER_URL = os.getenv("STORE_BANNER_URL", "")
+
+STORE_NAME = "✦ MTZX STORE"
+STORE_CHANNEL_NAME = "🛍️・loja"
+STORE_COLOR = discord.Color.from_rgb(105, 45, 180)
 
 if not DISCORD_TOKEN:
     raise RuntimeError("DISCORD_TOKEN não configurado")
@@ -32,6 +39,10 @@ if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL não configurado")
 
 
+# ==================================================
+# CONFIGURAÇÃO DE BOAS-VINDAS
+# ==================================================
+
 config = {
     "welcome_enabled": False,
     "welcome_channel_id": None,
@@ -42,9 +53,88 @@ db_pool = None
 commands_synced = False
 
 
-# =========================
+# ==================================================
+# CATÁLOGO DA LOJA
+# ==================================================
+
+CATEGORIES = {
+    "cursos": {
+        "name": "P. Cursos",
+        "emoji": "📚",
+        "description": "Cursos e materiais de programação.",
+        "products": [
+            {"name": "Curso Python", "price": "R$ 9,99"},
+            {
+                "name": "Curso completo (todas as linguagens)",
+                "price": "R$ 24,99"
+            },
+            {
+                "name": "Curso: Criar meu próprio bot",
+                "price": "R$ 7,99"
+            }
+        ]
+    },
+
+    "bots": {
+        "name": "P. Bots",
+        "emoji": "🤖",
+        "description": "Bots e soluções para Discord.",
+        "products": [
+            {
+                "name": "Meu bot loja completo",
+                "price": "R$ 3,60"
+            },
+            {
+                "name": "Criação de bot personalizado",
+                "price": "Sob orçamento"
+            }
+        ]
+    },
+
+    "servicos": {
+        "name": "P. Serviços",
+        "emoji": "🛠️",
+        "description": "Serviços personalizados.",
+        "products": [
+            {
+                "name": "Criação de servidor Discord",
+                "price": "R$ 1,50"
+            }
+        ]
+    },
+
+    "assinaturas": {
+        "name": "P. Assinaturas",
+        "emoji": "💎",
+        "description": "Planos exclusivos da MTZX STORE.",
+        "products": [
+            {
+                "name": "Plano Basic",
+                "price": "R$ 4,99 / mês"
+            },
+            {
+                "name": "Plano Premium",
+                "price": "R$ 9,99 / mês"
+            },
+            {
+                "name": "Plano Elite",
+                "price": "R$ 19,99 / mês"
+            }
+        ]
+    },
+
+    "hospedagem": {
+        "name": "P. Hospedagem",
+        "emoji": "☁️",
+        "description": "Hospedagem para seus projetos.",
+        "products": []
+    }
+}
+
+
+# ==================================================
 # MEMÓRIA RAM
-# =========================
+# ==================================================
 
 def get_memory():
     memory = psutil.virtual_memory()
@@ -67,9 +157,9 @@ def memory_bar(percent):
     return "▰" * filled + "▱" * (10 - filled)
 
 
-# =========================
+# ==================================================
 # BANCO DE DADOS
-# =========================
+# ==================================================
 
 async def setup_database():
     global db_pool
@@ -77,6 +167,7 @@ async def setup_database():
     db_pool = await asyncpg.create_pool(DATABASE_URL)
 
     async with db_pool.acquire() as connection:
+
         await connection.execute("""
             CREATE TABLE IF NOT EXISTS bot_config (
                 id INTEGER PRIMARY KEY,
@@ -106,12 +197,20 @@ async def setup_database():
             config["welcome_channel_id"] = row["welcome_channel_id"]
             config["welcome_message"] = row["welcome_message"]
 
+        await connection.execute("""
+            CREATE TABLE IF NOT EXISTS store_panels (
+                guild_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                message_id TEXT NOT NULL
+            )
+        """)
+
     print("PostgreSQL conectado com sucesso!")
 
 
-# =========================
+# ==================================================
 # BOT DISCORD
-# =========================
+# ==================================================
 
 intents = discord.Intents.default()
 intents.members = True
@@ -122,29 +221,428 @@ bot = commands.Bot(
 )
 
 
-@bot.event
-async def on_ready():
-    global commands_synced
+# ==================================================
+# EMBED PRINCIPAL DA LOJA
+# ==================================================
 
-    if not commands_synced:
+def create_store_embed():
+
+    embed = discord.Embed(
+        title="✦ MTZX STORE",
+        description=(
+            "Bem-vindo(a) à nossa loja oficial!\n\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "✦ Produtos digitais\n"
+            "✦ Serviços personalizados\n"
+            "✦ Atendimento organizado\n"
+            "✦ Experiência premium\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            "**Selecione uma categoria abaixo para explorar nossos produtos.**"
+        ),
+        color=STORE_COLOR
+    )
+
+    for category in CATEGORIES.values():
+        embed.add_field(
+            name=f"{category['emoji']} {category['name']}",
+            value=category["description"],
+            inline=False
+        )
+
+    embed.set_footer(
+        text="MTZX STORE • Sua loja premium"
+    )
+
+    if STORE_BANNER_URL:
+        embed.set_image(url=STORE_BANNER_URL)
+
+    return embed
+
+
+# ==================================================
+# EMBED DE CATEGORIA
+# ==================================================
+
+def create_category_embed(category_key):
+
+    category = CATEGORIES[category_key]
+
+    embed = discord.Embed(
+        title=f"{category['emoji']} {category['name']}",
+        description=(
+            f"{category['description']}\n\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
+        color=STORE_COLOR
+    )
+
+    if category["products"]:
+
+        for product in category["products"]:
+            embed.add_field(
+                name=f"✦ {product['name']}",
+                value=f"**Preço:** {product['price']}",
+                inline=False
+            )
+
+    else:
+        embed.add_field(
+            name="Em breve",
+            value="Novos produtos estarão disponíveis nesta categoria.",
+            inline=False
+        )
+
+    embed.set_footer(
+        text="MTZX STORE • Escolha seu produto"
+    )
+
+    if STORE_BANNER_URL:
+        embed.set_thumbnail(url=STORE_BANNER_URL)
+
+    return embed
+
+
+# ==================================================
+# BOTÃO DE CATEGORIA
+# ==================================================
+
+class CategoryButton(discord.ui.Button):
+
+    def __init__(self, category_key):
+        category = CATEGORIES[category_key]
+
+        super().__init__(
+            label=category["name"],
+            emoji=category["emoji"],
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"mtzx:category:{category_key}"
+        )
+
+        self.category_key = category_key
+
+    async def callback(self, interaction: discord.Interaction):
+
+        category = CATEGORIES[self.category_key]
+
+        await interaction.response.send_message(
+            embed=create_category_embed(self.category_key),
+            view=ProductView(self.category_key),
+            ephemeral=True
+        )
+
+
+class CategoryView(discord.ui.View):
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+        for category_key in CATEGORIES:
+            self.add_item(CategoryButton(category_key))
+
+
+# ==================================================
+# BOTÃO DE COMPRA
+# ==================================================
+
+class ProductButton(discord.ui.Button):
+
+    def __init__(self, category_key, product_index, product):
+
+        super().__init__(
+            label=f"Comprar • {product['name']}",
+            emoji="🛒",
+            style=discord.ButtonStyle.success,
+            custom_id=f"mtzx:buy:{category_key}:{product_index}"
+        )
+
+        self.category_key = category_key
+        self.product_index = product_index
+
+    async def callback(self, interaction: discord.Interaction):
+
+        guild = interaction.guild
+        user = interaction.user
+
+        if guild is None:
+            await interaction.response.send_message(
+                "Inicie a compra dentro do servidor.",
+                ephemeral=True
+            )
+            return
+
+        product = CATEGORIES[self.category_key]["products"][self.product_index]
+
+        await interaction.response.defer(ephemeral=True)
+
+        channel_name = f"pedido-{user.id}"
+
+        existing = discord.utils.get(
+            guild.text_channels,
+            name=channel_name
+        )
+
+        if existing:
+            await interaction.followup.send(
+                f"Você já possui um pedido aberto: {existing.mention}",
+                ephemeral=True
+            )
+            return
+
+        bot_member = guild.me
+
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(
+                view_channel=False
+            ),
+
+            user: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True
+            ),
+
+            bot_member: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_channels=True
+            ),
+
+            guild.owner: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True
+            )
+        }
+
+        if STORE_OWNER_ID:
+            try:
+                owner = guild.get_member(int(STORE_OWNER_ID))
+
+                if owner:
+                    overwrites[owner] = discord.PermissionOverwrite(
+                        view_channel=True,
+                        send_messages=True,
+                        read_message_history=True
+                    )
+            except ValueError:
+                print("STORE_OWNER_ID inválido")
+
         try:
-            synced = await bot.tree.sync()
-            commands_synced = True
-            print(f"{len(synced)} comandos sincronizados")
-        except Exception as error:
-            print(f"Erro ao sincronizar comandos: {error}")
 
-    print(f"Bot conectado: {bot.user}")
-    print(f"ID do bot: {bot.user.id}")
-    print(f"Servidores: {len(bot.guilds)}")
+            order_channel = await guild.create_text_channel(
+                name=channel_name,
+                overwrites=overwrites,
+                topic=(
+                    f"Pedido de {user} | "
+                    f"Produto: {product['name']}"
+                )
+            )
+
+            embed = discord.Embed(
+                title="🛒 Pedido iniciado",
+                description=(
+                    f"Olá, {user.mention}!\n\n"
+                    "**Detalhes do pedido**\n\n"
+                    f"**Produto:** {product['name']}\n"
+                    f"**Valor:** {product['price']}\n\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "Seu pedido foi criado com sucesso!\n\n"
+                    "Aguarde as instruções de pagamento "
+                    "da equipe da MTZX STORE."
+                ),
+                color=STORE_COLOR
+            )
+
+            embed.set_footer(
+                text="MTZX STORE • Atendimento de compras"
+            )
+
+            await order_channel.send(
+                content=user.mention,
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions(
+                    users=True
+                )
+            )
+
+            await interaction.followup.send(
+                f"Seu pedido foi criado: {order_channel.mention}",
+                ephemeral=True
+            )
+
+        except discord.Forbidden:
+
+            await interaction.followup.send(
+                "Não tenho permissão para criar canais. "
+                "Verifique minhas permissões no servidor.",
+                ephemeral=True
+            )
+
+        except discord.HTTPException as error:
+
+            print(f"Erro ao criar pedido: {error}")
+
+            await interaction.followup.send(
+                "Não foi possível criar seu pedido. Tente novamente.",
+                ephemeral=True
+            )
 
 
-# =========================
+class ProductView(discord.ui.View):
+
+    def __init__(self, category_key):
+
+        super().__init__(timeout=None)
+
+        products = CATEGORIES[category_key]["products"]
+
+        for index, product in enumerate(products):
+            self.add_item(
+                ProductButton(category_key, index, product)
+            )
+
+
+# ==================================================
+# REGISTRAR BOTÕES PERSISTENTES
+# ==================================================
+
+def register_store_views():
+
+    bot.add_view(CategoryView())
+
+    for category_key in CATEGORIES:
+        if CATEGORIES[category_key]["products"]:
+            bot.add_view(ProductView(category_key))
+
+
+# ==================================================
+# COMANDO /PRODUTOS
+# ==================================================
+
+@bot.tree.command(
+    name="produtos",
+    description="Publica a vitrine oficial da MTZX STORE"
+)
+@app_commands.default_permissions(manage_guild=True)
+async def produtos(interaction: discord.Interaction):
+
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Este comando só pode ser utilizado em um servidor.",
+            ephemeral=True
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True)
+
+    guild = interaction.guild
+
+    try:
+
+        # Procurar canal existente
+
+        store_channel = discord.utils.get(
+            guild.text_channels,
+            name=STORE_CHANNEL_NAME
+        )
+
+        # Criar canal caso não exista
+
+        if store_channel is None:
+
+            store_channel = await guild.create_text_channel(
+                name=STORE_CHANNEL_NAME,
+                topic="Vitrine oficial da MTZX STORE"
+            )
+
+        # Consultar painel salvo
+
+        async with db_pool.acquire() as connection:
+
+            saved_panel = await connection.fetchrow("""
+                SELECT channel_id, message_id
+                FROM store_panels
+                WHERE guild_id = $1
+            """, str(guild.id))
+
+        panel_message = None
+
+        # Tentar atualizar painel existente
+
+        if saved_panel and saved_panel["channel_id"] == str(store_channel.id):
+
+            try:
+                panel_message = await store_channel.fetch_message(
+                    int(saved_panel["message_id"])
+                )
+            except discord.NotFound:
+                panel_message = None
+
+        if panel_message:
+
+            await panel_message.edit(
+                embed=create_store_embed(),
+                view=CategoryView()
+            )
+
+        else:
+
+            panel_message = await store_channel.send(
+                embed=create_store_embed(),
+                view=CategoryView()
+            )
+
+        # Salvar painel no PostgreSQL
+
+        async with db_pool.acquire() as connection:
+
+            await connection.execute("""
+                INSERT INTO store_panels (
+                    guild_id,
+                    channel_id,
+                    message_id
+                )
+                VALUES ($1, $2, $3)
+                ON CONFLICT (guild_id)
+                DO UPDATE SET
+                    channel_id = EXCLUDED.channel_id,
+                    message_id = EXCLUDED.message_id
+            """,
+                str(guild.id),
+                str(store_channel.id),
+                str(panel_message.id)
+            )
+
+        await interaction.followup.send(
+            f"✦ Vitrine publicada com sucesso em {store_channel.mention}!",
+            ephemeral=True
+        )
+
+    except discord.Forbidden:
+
+        await interaction.followup.send(
+            "Não tenho permissão para criar canais ou enviar mensagens.",
+            ephemeral=True
+        )
+
+    except Exception as error:
+
+        print(f"Erro na vitrine: {error}")
+
+        await interaction.followup.send(
+            "Ocorreu um erro ao publicar a vitrine.",
+            ephemeral=True
+        )
+
+
+# ==================================================
 # BOAS-VINDAS
-# =========================
+# ==================================================
 
 @bot.event
 async def on_member_join(member: discord.Member):
+
     if not config["welcome_enabled"]:
         return
 
@@ -167,23 +665,26 @@ async def on_member_join(member: discord.Member):
     )
 
     try:
+
         await channel.send(
             message,
             allowed_mentions=discord.AllowedMentions(users=True)
         )
+
     except discord.Forbidden:
         print("Sem permissão para enviar boas-vindas")
 
 
-# =========================
+# ==================================================
 # COMANDO PING
-# =========================
+# ==================================================
 
 @bot.tree.command(
     name="ping",
     description="Verifica a latência do bot"
 )
 async def ping(interaction: discord.Interaction):
+
     latency = round(bot.latency * 1000)
 
     await interaction.response.send_message(
@@ -191,9 +692,9 @@ async def ping(interaction: discord.Interaction):
     )
 
 
-# =========================
+# ==================================================
 # COMANDO SAY
-# =========================
+# ==================================================
 
 @bot.tree.command(
     name="say",
@@ -204,6 +705,7 @@ async def say(
     interaction: discord.Interaction,
     mensagem: str
 ):
+
     await interaction.response.send_message(
         "Mensagem enviada!",
         ephemeral=True
@@ -215,9 +717,9 @@ async def say(
     )
 
 
-# =========================
+# ==================================================
 # COMANDO STATUS
-# =========================
+# ==================================================
 
 @bot.tree.command(
     name="status",
@@ -227,7 +729,6 @@ async def status_command(interaction: discord.Interaction):
 
     memory = get_memory()
     percent = memory["percent"]
-
     latency = round(bot.latency * 1000)
 
     embed = discord.Embed(
@@ -251,146 +752,10 @@ async def status_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
 
 
-# =========================
+# ==================================================
 # COMANDO HELP
-# =========================
+# ==================================================
 
 @bot.tree.command(
     name="help",
-    description="Mostra os comandos disponíveis"
-)
-async def help_command(interaction: discord.Interaction):
-
-    embed = discord.Embed(
-        title="⚜️ BotControl",
-        description=(
-            "`/ping` — Ver latência\n"
-            "`/say` — Enviar mensagem\n"
-            "`/status` — Status do MTZX\n"
-            "`/help` — Ajuda"
-        ),
-        color=discord.Color.blurple()
-    )
-
-    await interaction.response.send_message(
-        embed=embed,
-        ephemeral=True
-    )
-
-
-# =========================
-# API BASE44
-# =========================
-
-class WelcomeConfig(BaseModel):
-    enabled: bool
-    channel_id: str | None = None
-    message: str
-
-
-def verify_api_key(key: str | None):
-    if not key or not secrets.compare_digest(key, API_KEY):
-        raise HTTPException(
-            status_code=401,
-            detail="API key inválida"
-        )
-
-
-# =========================
-# INICIALIZAÇÃO
-# =========================
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-
-    await setup_database()
-
-    bot_task = asyncio.create_task(
-        bot.start(DISCORD_TOKEN)
-    )
-
-    await asyncio.sleep(0)
-
-    try:
-        yield
-    finally:
-        await bot.close()
-
-        if not bot_task.done():
-            bot_task.cancel()
-
-            try:
-                await bot_task
-            except asyncio.CancelledError:
-                pass
-
-        if db_pool:
-            await db_pool.close()
-
-
-app = FastAPI(
-    title="BotControl API",
-    lifespan=lifespan
-)
-
-
-# =========================
-# ROTAS
-# =========================
-
-@app.get("/")
-async def home():
-    return {
-        "name": "BotControl API",
-        "status": "online"
-    }
-
-
-@app.get("/status")
-async def api_status():
-
-    memory = get_memory()
-
-    return {
-        "bot_connected": bot.is_ready(),
-        "bot_name": str(bot.user) if bot.user else None,
-        "guild_count": len(bot.guilds),
-        "latency_ms": round(bot.latency * 1000)
-        if bot.is_ready() else None,
-        "memory": memory,
-        "nucleo": "58/58 rodando"
-    }
-
-
-@app.get("/config/welcome")
-async def get_welcome_config(
-    x_api_key: str | None = Header(default=None)
-):
-    verify_api_key(x_api_key)
-    return config
-
-
-@app.put("/config/welcome")
-async def update_welcome_config(
-    data: WelcomeConfig,
-    x_api_key: str | None = Header(default=None)
-):
-    verify_api_key(x_api_key)
-
-    async with db_pool.acquire() as connection:
-        await connection.execute("""
-            UPDATE bot_config
-            SET welcome_enabled = $1,
-                welcome_channel_id = $2,
-                welcome_message = $3
-            WHERE id = 1
-        """, data.enabled, data.channel_id, data.message)
-
-    config["welcome_enabled"] = data.enabled
-    config["welcome_channel_id"] = data.channel_id
-    config["welcome_message"] = data.message
-
-    return {
-        "success": True,
-        "message": "Configuração salva no PostgreSQL"
-    }
+    description="Mostra os comandos di
