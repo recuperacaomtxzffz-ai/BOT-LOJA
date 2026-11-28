@@ -1,6 +1,6 @@
+
 discord.py
 fastapi
 uvicorn[standard]
-itsdangerous
 asyncpg
 psutil
